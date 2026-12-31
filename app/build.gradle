@@ -14,3 +14,13 @@ android {
         versionName '0.1.0'
     }
 }
+
+
+// Package the repository's verified ARM64 patcher as an app asset.
+def patcherAssetDir = file("$projectDir/src/main/assets")
+tasks.register('copyLedPatcher', Copy) {
+    from("$rootDir/ledpatch")
+    into(patcherAssetDir)
+    rename { 'ledpatch' }
+}
+tasks.named('preBuild').configure { dependsOn('copyLedPatcher') }
