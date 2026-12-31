@@ -94,18 +94,33 @@ public class MainActivity extends Activity {
     }
 
     private void runChecks() {
-        output.setText("Checking...");
+        output.setText("Checking root compatibility...");
         new Thread(() -> {
-            String root = command("id", false);
-            String device = command("getprop ro.product.device", false);
-            String mount = command("mount | grep -F ' on /odm/lib64/libtrackingengines.so ' || true", true);
+            String diagnostics =
+                    "echo '--- identity ---'; id; " +
+                    "echo '--- SELinux context ---'; cat /proc/self/attr/current; " +
+                    "echo '--- root executable ---'; command -v su; ls -lZ /system/bin/su 2>/dev/null; " +
+                    "echo '--- property tools ---'; " +
+                    "for x in resetprop magisk ksud; do command -v $x 2>/dev/null || echo $x': unavailable'; done; " +
+                    "echo '--- setprop ---'; command -v setprop; " +
+                    "echo '--- mount-master support ---'; " +
+                    "su -mm -c 'id' 2>&1; " +
+                    "echo '--- existing patch mount ---'; " +
+                    "mount | grep -F ' on /odm/lib64/libtrackingengines.so ' || echo 'none'; " +
+                    "echo '--- device ---'; getprop ro.product.device";
+            String report = command(diagnostics, false);
+            String context = command("cat /proc/self/attr/current", false);
+            String tools = command("command -v resetprop; command -v magisk; command -v ksud", false);
+            boolean shellContext = context.contains("u:r:shell:s0");
+            boolean hasPropertyTool = tools.contains("/resetprop") || tools.contains("/magisk") || tools.contains("/ksud");
+            String status = shellContext && !hasPropertyTool
+                    ? "\n\nRESULT: UAR-style root detected, but no supported resetprop provider is available. APPLY is not compatible with this root setup and will stop before modifying the tracking library."
+                    : "\n\nRESULT: Diagnostics complete. Review the output before applying anything.";
             String info = "Android: " + Build.VERSION.RELEASE +
                     "\nDevice: " + Build.DEVICE +
                     "\nABI: " + Build.SUPPORTED_ABIS[0] +
-                    "\n\nRoot shell:\n" + root +
-                    "\nDevice property:\n" + device +
-                    "\nTracking library mount:\n" + mount +
-                    "\nMagisk OverlayFS is not checked or required.";
+                    "\n\nRoot compatibility diagnostics:\n" + report + status +
+                    "\n\nMagisk OverlayFS is not checked or required.";
             runOnUiThread(() -> output.setText(info));
         }).start();
     }
@@ -134,6 +149,8 @@ public class MainActivity extends Activity {
                 String script =
                         "set -e; TARGET=/odm/lib64/libtrackingengines.so; PATCHED=/data/local/tmp/libtrackingengines_patched.so; STOCK=/data/local/tmp/libtrackingengines.stock.so; " +
                         "[ \"$(id -u)\" = \"0\" ] || { echo 'ERROR: root access denied'; exit 10; }; " +
+                        "CTX=$(cat /proc/self/attr/current 2>/dev/null); " +
+                        "if { [ \"$CTX\" = \"u:r:shell:s0\" ] || [ \"$CTX\" = \"u:r:untrusted_app:s0\" ]; } && ! command -v resetprop >/dev/null 2>&1 && ! command -v magisk >/dev/null 2>&1 && ! command -v ksud >/dev/null 2>&1; then echo \"ERROR: unsupported root environment: UID 0 is running in $CTX and no resetprop provider exists. No tracking files were changed. This root setup needs a documented property-management interface.\"; exit 16; fi; " +
                         "DEV=$(getprop ro.product.device); [ \"$DEV\" = panther ] || { echo \"ERROR: expected Quest 3S (panther), found $DEV\"; exit 11; }; " +
                         "[ -f \"$TARGET\" ] || { echo 'ERROR: tracking library not found'; exit 12; }; " +
                         "if mount | grep -F \" on $TARGET \" >/dev/null 2>&1; then echo 'ERROR: library already has a mount; use RESTORE first'; exit 13; fi; " +
