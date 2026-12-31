@@ -142,15 +142,15 @@ public class MainActivity extends Activity {
                         "A=$(wc -c < \"$STOCK\"); B=$(wc -c < \"$PATCHED\"); [ \"$A\" = \"$B\" ] || { echo 'ERROR: patched size differs'; exit 14; }; " +
                         "N=$(cmp -l \"$STOCK\" \"$PATCHED\" 2>/dev/null | wc -l); [ \"$N\" = 4 ] || { echo \"ERROR: expected four changed bytes, got $N\"; exit 15; }; " +
                         "CTX=$(ls -Zd \"$TARGET\" 2>/dev/null | awk '{print $1}'); chown 0:0 \"$PATCHED\"; chmod 0644 \"$PATCHED\"; [ -z \"$CTX\" ] || chcon \"$CTX\" \"$PATCHED\"; " +
-                        "rp(){ resetprop -n \"$1\" \"$2\" 2>/dev/null || magisk resetprop -n \"$1\" \"$2\"; }; " +
-                        "command -v resetprop >/dev/null 2>&1 || [ -x /data/adb/magisk ] || { echo 'ERROR: temporary resetprop support is unavailable'; exit 16; }; " +
-                        "mount --bind \"$PATCHED\" \"$TARGET\" || { echo 'ERROR: bind mount failed; this root manager may not support Magisk mount-master mode'; exit 17; }; " +
-                        "mount | grep -F \" on $TARGET \" >/dev/null 2>&1 || { umount \"$TARGET\"; echo 'ERROR: mount verification failed'; exit 18; }; " +
-                        "if ! rp persist.ovr.skipctrlfwupdate 1 || ! rp persist.vendor.syncbosshal.disable_fw_version_check true; then umount \"$TARGET\"; echo 'ERROR: could not set pairing properties'; exit 19; fi; " +
+                        "sp(){ setprop \"$1\" \"$2\" 2>/dev/null && [ \"$(getprop \"$1\")\" = \"$2\" ]; }; " +
+                        "OLD_SKIP=$(getprop persist.ovr.skipctrlfwupdate); OLD_SYNC=$(getprop persist.vendor.syncbosshal.disable_fw_version_check); OLD_PAIR=$(getprop persist.ovr.tracking.freepair); " +
+                        "sp persist.ovr.skipctrlfwupdate 1 && sp persist.vendor.syncbosshal.disable_fw_version_check true || { setprop persist.ovr.skipctrlfwupdate \"$OLD_SKIP\"; setprop persist.vendor.syncbosshal.disable_fw_version_check \"$OLD_SYNC\"; echo 'ERROR: Relapse/root does not permit setting the required system properties; library was not mounted'; exit 16; }; " +
+                        "mount --bind \"$PATCHED\" \"$TARGET\" || { setprop persist.ovr.skipctrlfwupdate \"$OLD_SKIP\"; setprop persist.vendor.syncbosshal.disable_fw_version_check \"$OLD_SYNC\"; echo 'ERROR: bind mount failed; this root manager may not support mount-master mode'; exit 17; }; " +
+                        "mount | grep -F \" on $TARGET \" >/dev/null 2>&1 || { umount \"$TARGET\"; setprop persist.ovr.skipctrlfwupdate \"$OLD_SKIP\"; setprop persist.vendor.syncbosshal.disable_fw_version_check \"$OLD_SYNC\"; echo 'ERROR: mount verification failed'; exit 18; }; " +
                         "setprop ctl.restart vendor.oculus.sensors-hal-1-0; sleep 3; setprop ctl.restart trackingservice; " +
                         "I=0; while [ $I -lt 45 ]; do S=$(getprop init.svc.vendor.oculus.sensors-hal-1-0); T=$(getprop init.svc.trackingservice); [ \"$S\" = running ] && [ \"$T\" = running ] && break; I=$((I+1)); sleep 1; done; " +
                         "if [ \"$(getprop init.svc.vendor.oculus.sensors-hal-1-0)\" != running ] || [ \"$(getprop init.svc.trackingservice)\" != running ]; then umount \"$TARGET\"; setprop ctl.restart vendor.oculus.sensors-hal-1-0; setprop ctl.restart trackingservice; echo 'ERROR: tracking services did not recover; mount rolled back'; exit 20; fi; " +
-                        "rp persist.ovr.tracking.freepair 1 || { umount \"$TARGET\"; setprop ctl.restart vendor.oculus.sensors-hal-1-0; setprop ctl.restart trackingservice; echo 'ERROR: pairing property failed; mount rolled back'; exit 21; }; " +
+                        "sp persist.ovr.tracking.freepair 1 || { umount \"$TARGET\"; setprop persist.ovr.skipctrlfwupdate \"$OLD_SKIP\"; setprop persist.vendor.syncbosshal.disable_fw_version_check \"$OLD_SYNC\"; setprop ctl.restart vendor.oculus.sensors-hal-1-0; setprop ctl.restart trackingservice; echo 'ERROR: pairing property failed; mount rolled back'; exit 21; }; " +
                         "echo 'SUCCESS: patch applied and pairing gate enabled'; echo \"Stock: $A bytes; patched: $B bytes; changed bytes: $N\"; " +
                         "echo 'Temporary bind mount active. Use RESTORE STOCK LIBRARY before rebooting.'";
                 String result = command(script, true);
@@ -176,8 +176,8 @@ public class MainActivity extends Activity {
                 "TARGET=/odm/lib64/libtrackingengines.so; " +
                 "[ \"$(id -u)\" = \"0\" ] || { echo 'Root access denied'; exit 10; }; " +
                 "if mount | grep -F \" on $TARGET \" >/dev/null 2>&1; then umount \"$TARGET\" || { echo 'Unmount failed; patch remains active'; exit 11; }; echo 'Patched library mount removed'; else echo 'No patch mount found'; fi; " +
-                "rp(){ resetprop -n \"$1\" \"$2\" 2>/dev/null || magisk resetprop -n \"$1\" \"$2\" 2>/dev/null || true; }; " +
-                "rp persist.ovr.tracking.freepair 0; rp persist.ovr.skipctrlfwupdate 0; rp persist.vendor.syncbosshal.disable_fw_version_check false; " +
+                "sp(){ setprop \"$1\" \"$2\" 2>/dev/null || true; }; " +
+                "sp persist.ovr.tracking.freepair 0; sp persist.ovr.skipctrlfwupdate 0; sp persist.vendor.syncbosshal.disable_fw_version_check false; " +
                 "setprop ctl.restart vendor.oculus.sensors-hal-1-0; sleep 2; setprop ctl.restart trackingservice; sleep 3; " +
                 "if mount | grep -F \" on $TARGET \" >/dev/null 2>&1; then echo 'ERROR: patch mount still active'; exit 12; fi; " +
                 "echo 'RESTORED: stock library is visible; pairing overrides reset for this boot.'";
