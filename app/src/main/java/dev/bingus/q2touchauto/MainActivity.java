@@ -21,7 +21,6 @@ public class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().getDecorView().setSystemUiVisibility(5894 | 1024 | 512);
-
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setPadding(28, 36, 28, 28);
@@ -35,7 +34,7 @@ public class MainActivity extends Activity {
         root.addView(title);
 
         TextView subtitle = new TextView(this);
-        subtitle.setText("Quest 3S (panther) patch preparation");
+        subtitle.setText("Quest 3S (panther) — no OverlayFS");
         subtitle.setTextColor(0xFFAAAAAA);
         subtitle.setTextSize(15);
         subtitle.setPadding(0, 8, 0, 24);
@@ -45,19 +44,17 @@ public class MainActivity extends Activity {
         check.setText("CHECK HEADSET");
         root.addView(check);
 
-        Button patch = new Button(this);
-        patch.setText("PATCH LIBRARY");
-        LinearLayout.LayoutParams patchParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        patchParams.topMargin = 12;
-        root.addView(patch, patchParams);
+        Button apply = new Button(this);
+        apply.setText("APPLY PATCH + ENABLE PAIRING");
+        LinearLayout.LayoutParams ap = new LinearLayout.LayoutParams(-1, -2);
+        ap.topMargin = 12;
+        root.addView(apply, ap);
 
         Button restore = new Button(this);
         restore.setText("RESTORE STOCK LIBRARY");
-        LinearLayout.LayoutParams restoreParams = new LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-        restoreParams.topMargin = 12;
-        root.addView(restore, restoreParams);
+        LinearLayout.LayoutParams rp = new LinearLayout.LayoutParams(-1, -2);
+        rp.topMargin = 12;
+        root.addView(restore, rp);
 
         output = new TextView(this);
         output.setTextColor(0xFFE0E0E0);
@@ -66,7 +63,7 @@ public class MainActivity extends Activity {
         root.addView(output);
 
         TextView warning = new TextView(this);
-        warning.setText("\nPATCH LIBRARY creates a verified patched copy in /data/local/tmp. It does not replace /odm or enable pairing. Applying a system overlay is a separate step and requires a compatible Magisk OverlayFS setup. Restore only removes an existing bind mount; it does not alter persistent pairing properties.");
+        warning.setText("\nRequires working root access. Magisk OverlayFS is NOT required. APPLY creates and verifies the patched library, then temporarily bind-mounts it over the tracking library and enables pairing. The original system file is not overwritten. The mount is temporary and is lost on reboot. Restore from this app before rebooting.");
         warning.setTextColor(0xFFFFCC80);
         warning.setTextSize(13);
         warning.setPadding(0, 18, 0, 0);
@@ -75,15 +72,16 @@ public class MainActivity extends Activity {
         ScrollView scroll = new ScrollView(this);
         scroll.addView(root);
         setContentView(scroll);
-
         check.setOnClickListener(v -> runChecks());
-        patch.setOnClickListener(v -> confirmPatch());
+        apply.setOnClickListener(v -> confirmApply());
         restore.setOnClickListener(v -> confirmRestore());
     }
 
-    private String command(String cmd) {
+    private String command(String cmd, boolean mountMaster) {
         try {
-            Process p = new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
+            Process p = mountMaster
+                    ? new ProcessBuilder("su", "-mm", "-c", cmd).redirectErrorStream(true).start()
+                    : new ProcessBuilder("su", "-c", cmd).redirectErrorStream(true).start();
             BufferedReader r = new BufferedReader(new InputStreamReader(p.getInputStream()));
             StringBuilder b = new StringBuilder();
             String line;
@@ -96,36 +94,33 @@ public class MainActivity extends Activity {
     }
 
     private void runChecks() {
-        output.setText("Checking…");
+        output.setText("Checking...");
         new Thread(() -> {
-            String root = command("id");
-            String device = command("getprop ro.product.device");
-            String overlayfs = command("[ -f /data/adb/modules/magisk_overlayfs/util_functions.sh ] && echo present || echo missing");
-            String sensors = command("ps -A | grep -i '[s]ensors-hal'");
-            String mount = command("mount | grep -F ' on /odm/lib64/libtrackingengines.so '");
+            String root = command("id", false);
+            String device = command("getprop ro.product.device", false);
+            String mount = command("mount | grep -F ' on /odm/lib64/libtrackingengines.so ' || true", true);
             String info = "Android: " + Build.VERSION.RELEASE +
                     "\nDevice: " + Build.DEVICE +
                     "\nABI: " + Build.SUPPORTED_ABIS[0] +
-                    "\n\nRoot shell check:\n" + root +
+                    "\n\nRoot shell:\n" + root +
                     "\nDevice property:\n" + device +
-                    "\nMagisk OverlayFS:\n" + overlayfs +
-                    "\nSensors process search:\n" + sensors +
-                    "\nTracking library overlay:\n" + mount;
+                    "\nTracking library mount:\n" + mount +
+                    "\nMagisk OverlayFS is not checked or required.";
             runOnUiThread(() -> output.setText(info));
         }).start();
     }
 
-    private void confirmPatch() {
+    private void confirmApply() {
         new AlertDialog.Builder(this)
-                .setTitle("Patch Quest 3S library?")
-                .setMessage("This checks for the Quest 3S device ID (panther), copies the stock tracking library, runs the ARM64 patcher, and verifies the result. It will NOT overwrite system files.")
+                .setTitle("Apply Quest 3S patch?")
+                .setMessage("Requires root access. This patches and verifies the stock library, then temporarily bind-mounts the patched copy in the root mount namespace, restarts tracking services, and enables controller pairing. Magisk OverlayFS is not used. The original system file is not overwritten. Continue only if you can restore using this app.")
                 .setNegativeButton("CANCEL", null)
-                .setPositiveButton("PATCH", (dialog, which) -> runPatch())
+                .setPositiveButton("APPLY", (dialog, which) -> runApply())
                 .show();
     }
 
-    private void runPatch() {
-        output.setText("Preparing patcher…");
+    private void runApply() {
+        output.setText("Patching and applying...");
         new Thread(() -> {
             try {
                 File patcher = new File(getFilesDir(), "ledpatch");
@@ -135,27 +130,30 @@ public class MainActivity extends Activity {
                     int n;
                     while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                 }
-                String patcherPath = patcher.getAbsolutePath();
+                String pp = patcher.getAbsolutePath();
                 String script =
-                        "set -e; " +
+                        "set -e; TARGET=/odm/lib64/libtrackingengines.so; PATCHED=/data/local/tmp/libtrackingengines_patched.so; STOCK=/data/local/tmp/libtrackingengines.stock.so; " +
                         "[ \"$(id -u)\" = \"0\" ] || { echo 'ERROR: root access denied'; exit 10; }; " +
-                        "DEV=$(getprop ro.product.device); " +
-                        "[ \"$DEV\" = panther ] || { echo \"ERROR: expected Quest 3S device panther, found $DEV\"; exit 11; }; " +
-                        "[ -f /odm/lib64/libtrackingengines.so ] || { echo 'ERROR: stock tracking library not found'; exit 12; }; " +
-                        "[ -x /data/adb/magisk ] || true; " +
-                        "cp /odm/lib64/libtrackingengines.so /data/local/tmp/libtrackingengines.stock.so; " +
-                        "chmod 0755 " + patcherPath + "; " +
-                        patcherPath + " /data/local/tmp/libtrackingengines.stock.so /data/local/tmp/libtrackingengines_patched.so; " +
-                        "A=$(wc -c < /data/local/tmp/libtrackingengines.stock.so); " +
-                        "B=$(wc -c < /data/local/tmp/libtrackingengines_patched.so); " +
-                        "[ \"$A\" = \"$B\" ] || { echo 'ERROR: output size differs'; exit 13; }; " +
-                        "N=$(cmp -l /data/local/tmp/libtrackingengines.stock.so /data/local/tmp/libtrackingengines_patched.so 2>/dev/null | wc -l); " +
-                        "[ \"$N\" = 4 ] || { echo \"ERROR: expected exactly four changed bytes; got $N\"; exit 14; }; " +
-                        "echo 'SUCCESS: patched copy verified'; " +
-                        "echo \"Stock: $A bytes; patched: $B bytes; changed bytes: $N\"; " +
-                        "echo 'Output: /data/local/tmp/libtrackingengines_patched.so'; " +
-                        "echo 'System library was not modified.'";
-                String result = command(script);
+                        "DEV=$(getprop ro.product.device); [ \"$DEV\" = panther ] || { echo \"ERROR: expected Quest 3S (panther), found $DEV\"; exit 11; }; " +
+                        "[ -f \"$TARGET\" ] || { echo 'ERROR: tracking library not found'; exit 12; }; " +
+                        "if mount | grep -F \" on $TARGET \" >/dev/null 2>&1; then echo 'ERROR: library already has a mount; use RESTORE first'; exit 13; fi; " +
+                        "cp \"$TARGET\" \"$STOCK\"; chmod 0755 " + pp + "; " +
+                        pp + " \"$STOCK\" \"$PATCHED\"; " +
+                        "A=$(wc -c < \"$STOCK\"); B=$(wc -c < \"$PATCHED\"); [ \"$A\" = \"$B\" ] || { echo 'ERROR: patched size differs'; exit 14; }; " +
+                        "N=$(cmp -l \"$STOCK\" \"$PATCHED\" 2>/dev/null | wc -l); [ \"$N\" = 4 ] || { echo \"ERROR: expected four changed bytes, got $N\"; exit 15; }; " +
+                        "CTX=$(ls -Zd \"$TARGET\" 2>/dev/null | awk '{print $1}'); chown 0:0 \"$PATCHED\"; chmod 0644 \"$PATCHED\"; [ -z \"$CTX\" ] || chcon \"$CTX\" \"$PATCHED\"; " +
+                        "rp(){ resetprop -n \"$1\" \"$2\" 2>/dev/null || magisk resetprop -n \"$1\" \"$2\"; }; " +
+                        "command -v resetprop >/dev/null 2>&1 || [ -x /data/adb/magisk ] || { echo 'ERROR: temporary resetprop support is unavailable'; exit 16; }; " +
+                        "mount --bind \"$PATCHED\" \"$TARGET\" || { echo 'ERROR: bind mount failed; this root manager may not support Magisk mount-master mode'; exit 17; }; " +
+                        "mount | grep -F \" on $TARGET \" >/dev/null 2>&1 || { umount \"$TARGET\"; echo 'ERROR: mount verification failed'; exit 18; }; " +
+                        "if ! rp persist.ovr.skipctrlfwupdate 1 || ! rp persist.vendor.syncbosshal.disable_fw_version_check true; then umount \"$TARGET\"; echo 'ERROR: could not set pairing properties'; exit 19; fi; " +
+                        "setprop ctl.restart vendor.oculus.sensors-hal-1-0; sleep 3; setprop ctl.restart trackingservice; " +
+                        "I=0; while [ $I -lt 45 ]; do S=$(getprop init.svc.vendor.oculus.sensors-hal-1-0); T=$(getprop init.svc.trackingservice); [ \"$S\" = running ] && [ \"$T\" = running ] && break; I=$((I+1)); sleep 1; done; " +
+                        "if [ \"$(getprop init.svc.vendor.oculus.sensors-hal-1-0)\" != running ] || [ \"$(getprop init.svc.trackingservice)\" != running ]; then umount \"$TARGET\"; setprop ctl.restart vendor.oculus.sensors-hal-1-0; setprop ctl.restart trackingservice; echo 'ERROR: tracking services did not recover; mount rolled back'; exit 20; fi; " +
+                        "rp persist.ovr.tracking.freepair 1 || { umount \"$TARGET\"; setprop ctl.restart vendor.oculus.sensors-hal-1-0; setprop ctl.restart trackingservice; echo 'ERROR: pairing property failed; mount rolled back'; exit 21; }; " +
+                        "echo 'SUCCESS: patch applied and pairing gate enabled'; echo \"Stock: $A bytes; patched: $B bytes; changed bytes: $N\"; " +
+                        "echo 'Temporary bind mount active. Use RESTORE STOCK LIBRARY before rebooting.'";
+                String result = command(script, true);
                 runOnUiThread(() -> output.setText(result));
             } catch (Exception e) {
                 runOnUiThread(() -> output.setText("Patcher setup failed: " + e.getMessage()));
@@ -166,29 +164,25 @@ public class MainActivity extends Activity {
     private void confirmRestore() {
         new AlertDialog.Builder(this)
                 .setTitle("Restore stock library?")
-                .setMessage("This will unmount the patched tracking library, if present, and restart the Quest tracking services. Continue only on your own headset.")
+                .setMessage("This removes the temporary patched-library bind mount, resets the pairing overrides for this boot, and restarts tracking services.")
                 .setNegativeButton("CANCEL", null)
                 .setPositiveButton("RESTORE", (dialog, which) -> runRestore())
                 .show();
     }
 
     private void runRestore() {
-        output.setText("Restoring…");
+        output.setText("Restoring stock library...");
         String script =
                 "TARGET=/odm/lib64/libtrackingengines.so; " +
-                "SENSORS=vendor.oculus.sensors-hal-1-0; TRACK=trackingservice; " +
                 "[ \"$(id -u)\" = \"0\" ] || { echo 'Root access denied'; exit 10; }; " +
-                "if mount | grep -F \" on $TARGET \" >/dev/null 2>&1; then " +
-                "umount \"$TARGET\" || { echo 'Unmount failed; stock library not confirmed'; exit 11; }; " +
-                "echo 'Patched overlay unmounted'; " +
-                "setprop ctl.restart \"$SENSORS\"; sleep 2; " +
-                "setprop ctl.restart \"$TRACK\"; sleep 3; " +
-                "else echo 'No bind-mounted overlay found; stock library is already visible'; fi; " +
-                "if mount | grep -F \" on $TARGET \" >/dev/null 2>&1; then echo 'ERROR: overlay still mounted'; exit 12; fi; " +
-                "echo 'Verified: no patched overlay remains'; " +
-                "echo 'Note: persistent pairing properties were left unchanged.'";
+                "if mount | grep -F \" on $TARGET \" >/dev/null 2>&1; then umount \"$TARGET\" || { echo 'Unmount failed; patch remains active'; exit 11; }; echo 'Patched library mount removed'; else echo 'No patch mount found'; fi; " +
+                "rp(){ resetprop -n \"$1\" \"$2\" 2>/dev/null || magisk resetprop -n \"$1\" \"$2\" 2>/dev/null || true; }; " +
+                "rp persist.ovr.tracking.freepair 0; rp persist.ovr.skipctrlfwupdate 0; rp persist.vendor.syncbosshal.disable_fw_version_check false; " +
+                "setprop ctl.restart vendor.oculus.sensors-hal-1-0; sleep 2; setprop ctl.restart trackingservice; sleep 3; " +
+                "if mount | grep -F \" on $TARGET \" >/dev/null 2>&1; then echo 'ERROR: patch mount still active'; exit 12; fi; " +
+                "echo 'RESTORED: stock library is visible; pairing overrides reset for this boot.'";
         new Thread(() -> {
-            String result = command(script);
+            String result = command(script, true);
             runOnUiThread(() -> output.setText(result));
         }).start();
     }
