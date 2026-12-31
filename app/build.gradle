@@ -1,0 +1,16 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'dev.bingus.q2touchauto'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'dev.bingus.q2touchauto'
+        minSdk 29
+        targetSdk 32
+        versionCode 1
+        versionName '0.1.0'
+    }
+}
